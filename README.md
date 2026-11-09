@@ -1,5 +1,7 @@
 # CI/CD Übung – Java Basisprojekt (Ü1 mit Anleitungen)
 
+[![CI](https://github.com/drefrajo/ci-cd-uebung-drexler/actions/workflows/ci.yml/badge.svg)](https://github.com/drefrajo/ci-cd-uebung-drexler/actions/workflows/ci.yml)
+
 Dieses Repository ist der Startpunkt für **Übung 1** und wird in **allen folgenden Übungen** weiterverwendet
 (CI mit GitHub Actions → SonarCloud → Docker → Security-Scan).
 
@@ -23,16 +25,14 @@ mvn -q -DskipTests=false test
 ```
 Coverage-Report (für Übung 2 / SonarCloud): `target/site/jacoco/index.html`
 
-> **Hinweis:** `TextUtilsTest` enthält einen bewusst fehlschlagenden Test (`isPalindrome_caseInsensitive_expectedTrue`), der erst in Übung 2 behoben wird. Bis dahin endet `mvn test` mit **1 Failure** und `BUILD FAILURE`, und der Coverage-Report wird nicht erzeugt. Den Report gibt es trotzdem mit:
-> ```bash
-> mvn test -Dmaven.test.failure.ignore=true
-> ```
+Der absichtlich fehlschlagende Palindrom-Test wurde in Übung 2 behoben.
+`mvn verify` führt alle Tests aus und erzeugt auch `target/site/jacoco/jacoco.xml`.
 
 ---
 
 ## Projektstruktur
 - `src/main/java`: `App`, `Calculator`, `TextUtils`, `NumberUtils`
-- `src/test/java`: `CalculatorTest`, `TextUtilsTest` (enthält TODOs & einen bewusst fehlschlagenden Test)
+- `src/test/java`: `CalculatorTest`, `TextUtilsTest`
 
 ---
 
