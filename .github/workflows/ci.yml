@@ -18,6 +18,16 @@ on:
       - '.dockerignore'
       - '.github/workflows/ci.yml'
   workflow_dispatch:
+    inputs:
+      gate:
+        description: Vulnerability gate for this run
+        type: choice
+        default: report-only
+        options:
+          - report-only
+          - high
+          - high-fixed
+          - medium
 
 permissions:
   contents: read
@@ -76,7 +86,7 @@ jobs:
           -Dsonar.qualitygate.wait=true
 
   docker:
-    name: Build & export Docker image
+    name: Build, export & scan Docker image
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -88,8 +98,8 @@ jobs:
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "image_tag=drefrajo/ci-cd-uebung:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "tar_file=image-${SHORT_SHA}.tar" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=drefrajo/ci-cd-uebung:${SHORT_SHA}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
@@ -98,14 +108,16 @@ jobs:
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
+          target: ue04
+          platforms: linux/amd64
           load: true
           push: false
-          tags: ${{ steps.meta.outputs.image_tag }}
+          tags: ${{ env.IMAGE }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Save Docker image as tar
-        run: docker save -o "${{ steps.meta.outputs.tar_file }}" "${{ steps.meta.outputs.image_tag }}"
+        run: docker save -o "${{ steps.meta.outputs.tar_file }}" "$IMAGE"
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@v6
@@ -113,3 +125,66 @@ jobs:
           name: docker-image-${{ steps.meta.outputs.short_sha }}
           path: ${{ steps.meta.outputs.tar_file }}
           if-no-files-found: error
+
+      - name: Install Trivy and Grype
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz -o trivy.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz -o grype.tar.gz
+          sha256sum --check <<'CHECKSUMS'
+          bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy.tar.gz
+          f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538  grype.tar.gz
+          CHECKSUMS
+          mkdir scanners
+          tar -xzf trivy.tar.gz -C scanners trivy
+          tar -xzf grype.tar.gz -C scanners grype
+          echo "$RUNNER_TEMP/scanners" >> "$GITHUB_PATH"
+
+      - name: Scan image with Trivy
+        run: time trivy image --image-src docker --scanners vuln --format json --output trivy.json "$IMAGE"
+
+      - name: Scan image with Grype
+        run: time grype "docker:$IMAGE" -o json --file grype.json
+
+      - name: Upload Trivy JSON report
+        uses: actions/upload-artifact@v6
+        with:
+          name: trivy-report
+          path: trivy.json
+          if-no-files-found: error
+
+      - name: Upload Grype JSON report
+        uses: actions/upload-artifact@v6
+        with:
+          name: grype-report
+          path: grype.json
+          if-no-files-found: error
+
+      - name: Run vulnerability gates
+        if: github.event_name == 'workflow_dispatch' && inputs.gate != 'report-only'
+        env:
+          GATE: ${{ inputs.gate }}
+        shell: bash
+        run: |
+          trivy_args=(--severity HIGH,CRITICAL --exit-code 1)
+          grype_args=(--fail-on high)
+          case "$GATE" in
+            high-fixed)
+              trivy_args+=(--ignore-unfixed)
+              grype_args+=(--only-fixed)
+              ;;
+            medium)
+              trivy_args=(--severity MEDIUM,HIGH,CRITICAL --exit-code 1)
+              grype_args=(--fail-on medium)
+              ;;
+          esac
+
+          trivy_status=0
+          grype_status=0
+          trivy image --image-src docker --scanners vuln "${trivy_args[@]}" "$IMAGE" || trivy_status=$?
+          grype "docker:$IMAGE" "${grype_args[@]}" || grype_status=$?
+          echo "Trivy exit code: $trivy_status"
+          echo "Grype exit code: $grype_status"
+          [[ "$trivy_status" == 0 && "$grype_status" == 0 ]]
